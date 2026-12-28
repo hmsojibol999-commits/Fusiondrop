@@ -66,7 +66,9 @@ class LinkShareService : Service() {
         server = null
         val uris = readUris(intent)
         val message = intent.getStringExtra(EXTRA_MESSAGE).orEmpty().trim().take(180)
-        if (uris.isEmpty()) {
+        val allVideos = intent.getBooleanExtra(EXTRA_ALL_VIDEOS, false)
+        val pin = intent.getStringExtra(EXTRA_PIN).orEmpty()
+        if (uris.isEmpty() && !allVideos) {
             LinkShareState.failed("Choose at least one file before starting Link Share.")
             stopSelf()
             return
@@ -77,12 +79,14 @@ class LinkShareService : Service() {
 
         serviceScope.launch {
             try {
-                val files = uris.map { uri -> describeFile(uri) }
+                val files = if (allVideos) queryAllVideos() else uris.map { uri -> describeFile(uri) }
+                if (files.isEmpty()) throw java.io.IOException("No videos found on this phone.")
                 val httpServer = LinkShareHttpServer(
                     context = applicationContext,
                     files = files,
                     welcomeMessage = message,
-                    onActiveDownloadsChanged = LinkShareState::setActiveDownloads
+                    onActiveDownloadsChanged = LinkShareState::setActiveDownloads,
+                    pin = pin
                 )
                 val url = httpServer.start()
                 server = httpServer
@@ -97,6 +101,23 @@ class LinkShareService : Service() {
                 stopSelf()
             }
         }
+    }
+
+    private fun queryAllVideos(): List<LinkShareFile> {
+        val collection = android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        val columns = arrayOf("_id", "_display_name", "_size", "mime_type")
+        val result = mutableListOf<LinkShareFile>()
+        contentResolver.query(collection, columns, null, null, "date_added DESC")?.use { cursor ->
+            while (cursor.moveToNext()) {
+                result += LinkShareFile(
+                    android.content.ContentUris.withAppendedId(collection, cursor.getLong(0)),
+                    cursor.getString(1) ?: "Video",
+                    cursor.getLong(2).takeIf { it > 0L } ?: -1L,
+                    cursor.getString(3) ?: "video/*"
+                )
+            }
+        }
+        return result
     }
 
     private fun describeFile(uri: Uri): LinkShareFile {
@@ -199,12 +220,16 @@ class LinkShareService : Service() {
         private const val EXTRA_URIS = "link_share_uris"
         private const val EXTRA_MESSAGE = "link_share_welcome_message"
         private const val NOTIFICATION_ID = 82
+        private const val EXTRA_ALL_VIDEOS = "link_share_all_videos"
+        private const val EXTRA_PIN = "link_share_pin"
 
-        fun start(context: android.content.Context, uris: List<Uri>, welcomeMessage: String) {
+        fun start(context: android.content.Context, uris: List<Uri>, welcomeMessage: String, allVideos: Boolean = false, pin: String = "") {
             val intent = Intent(context, LinkShareService::class.java)
                 .setAction(ACTION_START)
                 .putParcelableArrayListExtra(EXTRA_URIS, ArrayList(uris))
                 .putExtra(EXTRA_MESSAGE, welcomeMessage)
+                .putExtra(EXTRA_ALL_VIDEOS, allVideos)
+                .putExtra(EXTRA_PIN, pin)
             LinkShareState.starting(uris.size, welcomeMessage)
             try {
                 if (Build.VERSION.SDK_INT >= 26) ContextCompat.startForegroundService(context, intent)
