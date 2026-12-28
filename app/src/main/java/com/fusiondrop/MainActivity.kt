@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -305,7 +306,7 @@ private fun FusionDropApp(
                             files = files,
                             state = linkState,
                             onPick = { onPick("link") },
-                            onStart = { LinkShareService.start(context, files, it) },
+                            onStart = { note, allVideos, pin -> LinkShareService.start(context, if (allVideos) emptyList() else files, note, allVideos, pin) },
                             onStop = { LinkShareService.stop(context) }
                         )
                         "history" -> HistoryScreen(history)
@@ -557,10 +558,13 @@ private fun LinkShareScreen(
     files: List<Uri>,
     state: LinkShareUiState,
     onPick: () -> Unit,
-    onStart: (String) -> Unit,
+    onStart: (String, Boolean, String) -> Unit,
     onStop: () -> Unit
 ) {
     val context = LocalContext.current
+    var allVideos by remember { mutableStateOf(false) }
+    var pin by remember { mutableStateOf("") }
+    val videoPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_EXTERNAL_STORAGE
     var welcomeMessage by remember { mutableStateOf("A few files for you — enjoy!") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         ScreenIntro("One link. Any browser.", "Share a private link with a friend on the same Wi-Fi or your phone hotspot. They do not need the app.")
@@ -653,6 +657,23 @@ private fun LinkShareScreen(
                     }
                 }
             }
+            val videoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                if (granted) onStart(welcomeMessage.trim(), true, pin)
+                else Toast.makeText(context, "Video permission is needed to share all videos.", Toast.LENGTH_LONG).show()
+            }
+            OutlinedButton(onClick = { allVideos = !allVideos }, modifier = Modifier.fillMaxWidth().height(52.dp), shape = ButtonShape, border = OutlineBorder, colors = outlinedColors()) {
+                Text(if (allVideos) "✓ Sharing ALL videos on this phone" else "Share all videos on this phone")
+            }
+            if (allVideos) InfoPanel("Anyone with the link on this network can watch and download every video on this phone. Set a PIN.", warning = true)
+            OutlinedTextField(
+                value = pin,
+                onValueChange = { value -> pin = value.filter { it in '0'..'9' }.take(6) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("PIN (optional)", color = MutedText) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = PrimaryText, unfocusedTextColor = PrimaryText)
+            )
             OutlinedTextField(
                 value = welcomeMessage,
                 onValueChange = { welcomeMessage = it.take(180) },
@@ -683,7 +704,10 @@ private fun LinkShareScreen(
                 }
             }
             state.error?.let { InfoPanel(it, warning = true) }
-            GradientButton(text = "Start sharing", icon = Icons.Default.Link, enabled = files.isNotEmpty() && !state.isStarting, onClick = { onStart(welcomeMessage.trim()) })
+            GradientButton(text = "Start sharing", icon = Icons.Default.Link, enabled = (allVideos || files.isNotEmpty()) && !state.isStarting, onClick = {
+                if (allVideos && ContextCompat.checkSelfPermission(context, videoPermission) != android.content.pm.PackageManager.PERMISSION_GRANTED) videoLauncher.launch(videoPermission)
+                else onStart(welcomeMessage.trim(), allVideos, pin)
+            })
             InfoPanel("Both devices must be connected to the same Wi-Fi network or your hotspot. Your phone serves the original files directly; no cloud account, upload or compression is used.")
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 Icon(Icons.Default.Security, null, tint = Color(0xFFFFD27A), modifier = Modifier.size(16.dp))
